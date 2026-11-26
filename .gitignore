@@ -54,3 +54,5 @@ docs/_build/
 mypy_cache/
 pyre/
 pytype/
+config.json
+config.json.tmp

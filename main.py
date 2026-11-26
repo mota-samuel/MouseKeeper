@@ -1,14 +1,25 @@
 import ctypes
+import os
+import sys
 import threading
 import time
 import winreg
-import os
-import sys
+
+from settings_store import load_config, save_config, delete_config_value
 
 import pyautogui
 import pystray
-from pystray import MenuItem as item
 from PIL import Image, ImageDraw
+from pystray import MenuItem as item
+
+from freeze_ui import FreezeUI
+from input_freeze import (
+    InputFreezer,
+    combo_label,
+    create_credential,
+    normalize_combo,
+    verify_password,
+)
 
 
 # ============================================================
@@ -38,7 +49,16 @@ def get_idle_seconds():
 
     return millis / 1000.0
 
+# ============================================================
+# INTERFACE DO SISTEMA
+# ============================================================
 
+def message_box(text, title="MouseKeeper", flags=0x40):
+
+    try:
+        ctypes.windll.user32.MessageBoxW(0, text, title, flags)
+    except Exception:
+        print(text)
 # ============================================================
 # MOUSEKEEPER
 # ============================================================
@@ -52,11 +72,51 @@ class MouseKeeper:
 
         self.status = "Inicializando"
 
-        self.idle_time = 30
-        self.move_interval = 30
-        self.move_pixels = 1
+        self.config = load_config()
+
+        self.idle_time = int(self.config.get("idle_time", 60))
+        self.move_interval = int(self.config.get("move_interval", 30))
+        self.move_pixels = int(self.config.get("move_pixels", 1))
+
+        self.emergency_combo = normalize_combo(
+            self.config.get("emergency_combo")
+        )
+
+        self.frozen = False
+        self.freezer = None
 
         self.icon = None
+
+        try:
+            self.ui = FreezeUI()
+        except Exception as e:
+            self.ui = None
+            print(f"Interface de congelamento indisponivel: {e}")
+
+    # ========================================================
+    # CONFIGURACAO PERSISTENTE
+    # ========================================================
+
+    def _persist(self, **values):
+
+        self.config.update(values)
+
+        try:
+            save_config(self.config)
+        except OSError as e:
+            self.status = f"Erro ao salvar: {e}"
+
+    def _current_credential(self):
+
+        # Relido do disco para respeitar --reset-password externo
+        data = load_config()
+
+        if "password" in data:
+            self.config["password"] = data["password"]
+            return data["password"]
+
+        self.config.pop("password", None)
+        return None
 
     # ========================================================
     # STATUS
@@ -65,14 +125,17 @@ class MouseKeeper:
     def set_idle(self, seconds):
 
         self.idle_time = seconds
+        self._persist(idle_time=seconds)
 
     def set_interval(self, seconds):
 
         self.move_interval = seconds
+        self._persist(move_interval=seconds)
 
     def set_pixels(self, pixels):
 
         self.move_pixels = pixels
+        self._persist(move_pixels=pixels)
 
     def toggle_enabled(self):
 
@@ -82,6 +145,16 @@ class MouseKeeper:
             self.status = "Monitorando"
         else:
             self.status = "Pausado"
+
+    def notify(self, message, title="MouseKeeper"):
+
+        if not self.icon:
+            return
+
+        try:
+            self.icon.notify(message, title)
+        except Exception:
+            pass
 
     # ========================================================
     # STARTUP WINDOWS
@@ -170,7 +243,7 @@ class MouseKeeper:
             self.add_to_startup()
 
     # ========================================================
-    # ÍCONES
+    # ICONES
     # ========================================================
 
     def create_icon(self, color):
@@ -195,7 +268,13 @@ class MouseKeeper:
         if not self.icon:
             return
 
-        if not self.enabled:
+        if self.frozen:
+
+            self.icon.icon = self.create_icon(
+                "blue"
+            )
+
+        elif not self.enabled:
 
             self.icon.icon = self.create_icon(
                 "red"
@@ -222,32 +301,35 @@ class MouseKeeper:
         return pystray.Menu(
 
             item(
-                f"Status: {self.status}",
-                lambda: None,
+                lambda i: f"Status: {self.status}",
+                None,
                 enabled=False
             ),
 
             pystray.Menu.SEPARATOR,
 
             item(
-                f"{'✓ ' if self.startup_enabled() else ''}Iniciar com Windows",
-                lambda icon, item: self.toggle_startup()
+                lambda i: (
+                        ("✓ " if self.startup_enabled() else "")
+                        + "Iniciar com Windows"
+                ),
+                lambda icon, it: self.toggle_startup()
             ),
 
             pystray.Menu.SEPARATOR,
 
-
-
-            pystray.Menu.SEPARATOR,
-
             item(
-                f"{'✓ ' if self.enabled else ''}Ativo",
-                lambda icon, item: self.enable()
+                "Ativo",
+                lambda icon, it: self.enable(),
+                checked=lambda i: self.enabled,
+                radio=True
             ),
 
             item(
-                f"{'✓ ' if not self.enabled else ''}Pausado",
-                lambda icon, item: self.disable()
+                "Pausado",
+                lambda icon, it: self.disable(),
+                checked=lambda i: not self.enabled,
+                radio=True
             ),
 
             pystray.Menu.SEPARATOR,
@@ -255,102 +337,74 @@ class MouseKeeper:
             item(
                 "Inatividade",
                 pystray.Menu(
-
-                    item(
-                        f"{'✓ ' if self.idle_time == 15 else ''}15 seg.",
-                        lambda icon, item: self.set_idle(15)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.idle_time == 30 else ''}30 seg.",
-                        lambda icon, item: self.set_idle(30)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.idle_time == 60 else ''}1 minuto",
-                        lambda icon, item: self.set_idle(60)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.idle_time == 120 else ''}2 minutos",
-                        lambda icon, item: self.set_idle(120)
-                    )
+                    item("15 seg.", lambda icon, it: self.set_idle(15),
+                         checked=lambda i: self.idle_time == 15, radio=True),
+                    item("30 seg.", lambda icon, it: self.set_idle(30),
+                         checked=lambda i: self.idle_time == 30, radio=True),
+                    item("1 minuto", lambda icon, it: self.set_idle(60),
+                         checked=lambda i: self.idle_time == 60, radio=True),
+                    item("2 minutos", lambda icon, it: self.set_idle(120),
+                         checked=lambda i: self.idle_time == 120, radio=True)
                 )
             ),
 
             item(
                 "Intervalo Movimento",
                 pystray.Menu(
-
-                    item(
-                        f"{'✓ ' if self.move_interval == 30 else ''}30 segundos",
-                        lambda icon, item:
-                        self.set_interval(30)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.move_interval == 60 else ''}1 minuto",
-                        lambda icon, item:
-                        self.set_interval(60)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.move_interval == 120 else ''}2 minutos",
-                        lambda icon, item:
-                        self.set_interval(120)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.move_interval == 300 else ''}5 minutos",
-                        lambda icon, item:
-                        self.set_interval(300)
-                    )
+                    item("30 segundos",
+                         lambda icon, it: self.set_interval(30),
+                         checked=lambda i: self.move_interval == 30,
+                         radio=True),
+                    item("1 minuto",
+                         lambda icon, it: self.set_interval(60),
+                         checked=lambda i: self.move_interval == 60,
+                         radio=True),
+                    item("2 minutos",
+                         lambda icon, it: self.set_interval(120),
+                         checked=lambda i: self.move_interval == 120,
+                         radio=True),
+                    item("5 minutos",
+                         lambda icon, it: self.set_interval(300),
+                         checked=lambda i: self.move_interval == 300,
+                         radio=True)
                 )
             ),
 
             item(
                 "Distância Movimento",
                 pystray.Menu(
-
-                    item(
-                        f"{'✓ ' if self.move_pixels == 1 else ''}1 pixel",
-                        lambda icon, item:
-                        self.set_pixels(1)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.move_pixels == 50 else ''}50 pixels",
-                        lambda icon, item:
-                        self.set_pixels(50)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.move_pixels == 100 else ''}100 pixels",
-                        lambda icon, item:
-                        self.set_pixels(100)
-                    ),
-
-                    item(
-                        f"{'✓ ' if self.move_pixels == 200 else ''}200 pixels",
-                        lambda icon, item:
-                        self.set_pixels(200)
-                    )
+                    item("1 pixel", lambda icon, it: self.set_pixels(1),
+                         checked=lambda i: self.move_pixels == 1, radio=True),
+                    item("50 pixels", lambda icon, it: self.set_pixels(50),
+                         checked=lambda i: self.move_pixels == 50, radio=True),
+                    item("100 pixels", lambda icon, it: self.set_pixels(100),
+                         checked=lambda i: self.move_pixels == 100, radio=True),
+                    item("200 pixels", lambda icon, it: self.set_pixels(200),
+                         checked=lambda i: self.move_pixels == 200, radio=True)
                 )
             ),
 
             pystray.Menu.SEPARATOR,
 
+            item("Congelar interação", self.freeze),
+
             item(
-                "Sobre",
-                self.about
+                lambda i: (
+                    "Tecla de emergência "
+                    f"({combo_label(self.emergency_combo)})"
+                ),
+                self.configure_emergency
             ),
+
+            item("Redefinir senha", self.reset_password),
 
             pystray.Menu.SEPARATOR,
 
-            item(
-                "Sair",
-                self.exit
-            )
+            item("Sobre", self.about),
+
+            pystray.Menu.SEPARATOR,
+
+            item("Sair", self.exit)
         )
 
     # ========================================================
@@ -367,26 +421,189 @@ class MouseKeeper:
 
     def exit(self, icon, menu_item):
 
+        if self.freezer is not None:
+            self.freezer.stop()
+            self.freezer = None
+            self.frozen = False
+
         self.running = False
 
         icon.stop()
 
     def about(self, icon, menu_item):
 
-        try:
+        self.notify(
+            "MouseKeeper v1.3\n\n"
+            "Desenvolvido por:\n"
+            "Samuel Henrique Pereira Mota\n\n"
+            "© 2026",
+            "Sobre"
+        )
 
-            self.icon.notify(
-                message=
-                "MouseKeeper v1.0\n\n"
-                "Desenvolvido por:\n"
-                "Samuel Henrique Pereira Mota\n\n"
-                "© 2026",
-                title="Sobre"
+    # ========================================================
+    # CONGELAMENTO
+    # ========================================================
+
+    def freeze(self, icon=None, menu_item=None):
+
+        if self.frozen:
+            return
+
+        if self.ui is None:
+            self.notify(
+                "Interface indisponível. Congelamento não iniciado."
+            )
+            return
+
+        credential = self._current_credential()
+
+        if credential is not None:
+
+            senha = self.ui.ask_password(
+                "MouseKeeper - Congelar",
+                "Confirme a senha para congelar a interação:"
             )
 
-        except Exception as e:
+            if senha is None:
+                return
 
-            print(e)
+            if not verify_password(senha, credential):
+                self.notify("Senha incorreta. Congelamento cancelado.")
+                return
+
+        else:
+
+            senha = self.ui.ask_password(
+                "MouseKeeper - Definir senha",
+                "Defina a senha de desbloqueio:",
+                confirm=True
+            )
+
+            if not senha:
+                return
+
+            credential = create_credential(senha)
+            self._persist(password=credential)
+
+        freezer = InputFreezer(
+            credential,
+            emergency_combo=self.emergency_combo,
+            on_mask=lambda n: self.ui.set_progress(n),
+            on_unlock=self._on_unlock,
+            on_error=lambda: self.ui.set_progress(
+                0, "Senha incorreta. Tente novamente."
+            ),
+        )
+
+        self.freezer = freezer
+        self.frozen = True
+        self.status = "Congelado"
+
+        self.ui.show_overlay(
+            "Segure "
+            f"{combo_label(self.emergency_combo)} "
+            "por 5 segundos para liberar"
+        )
+
+        try:
+            freezer.start()
+        except Exception as e:
+            self.frozen = False
+            self.freezer = None
+            self.status = f"Erro ao congelar: {e}"
+            self.ui.hide_overlay()
+            self.notify(f"Não foi possível congelar: {e}")
+
+    def _on_unlock(self, reason):
+
+        self.frozen = False
+        self.freezer = None
+
+        if self.ui is not None:
+            self.ui.hide_overlay()
+
+        if reason == "master":
+            # Combinacao mestre: libera e volta ao estado de primeiro
+            # acesso, exigindo uma nova senha no proximo congelamento.
+            self.config.pop("password", None)
+            self._persist()
+            self.status = "Monitorando"
+            self.notify(
+                "Interacao liberada.\n"
+                "Nova senha sera pedida no proximo congelamento."
+            )
+            return
+
+        if reason == "emergencia":
+
+            self.status = "Emergencia liberada"
+            self.notify("Interacao liberada pela tecla de emergencia.")
+
+        else:
+
+            self.status = "Monitorando"
+            self.notify("Interacao liberada e senha resetada.")
+
+    def configure_emergency(self, icon=None, menu_item=None):
+
+        if self.frozen:
+            return
+
+        if self.ui is None:
+            return
+
+        novo = self.ui.capture_combo(
+            self.emergency_combo,
+            "MouseKeeper - Tecla de emergencia"
+        )
+
+        if not novo:
+            return
+
+        self.emergency_combo = normalize_combo(novo)
+        self._persist(emergency_combo=self.emergency_combo)
+
+        self.notify(
+            f"Tecla de emergência: "
+            f"{combo_label(self.emergency_combo)}"
+        )
+
+    def reset_password(self, icon=None, menu_item=None):
+
+        if self.frozen:
+            return
+
+        if self.ui is None:
+            return
+
+        credential = self._current_credential()
+
+        if credential is not None:
+
+            atual = self.ui.ask_password(
+                "MouseKeeper - Redefinir senha",
+                "Senha atual:"
+            )
+
+            if atual is None:
+                return
+
+            if not verify_password(atual, credential):
+                self.notify("Senha atual incorreta.")
+                return
+
+        nova = self.ui.ask_password(
+            "MouseKeeper - Redefinir senha",
+            "Nova senha:",
+            confirm=True
+        )
+
+        if not nova:
+            return
+
+        self._persist(password=create_credential(nova))
+        self.notify("Senha redefinida com sucesso.")
+
     # ========================================================
     # MOVIMENTO
     # ========================================================
@@ -425,7 +642,11 @@ class MouseKeeper:
                 self.status = "Pausado"
 
                 time.sleep(1)
+                continue
 
+            if self.frozen:
+
+                time.sleep(1)
                 continue
 
             idle = get_idle_seconds()
@@ -444,7 +665,6 @@ class MouseKeeper:
                     try:
 
                         self.move_mouse()
-
                         last_move = time.time()
 
                     except Exception as e:
@@ -454,11 +674,6 @@ class MouseKeeper:
                         )
 
                 else:
-
-                    remaining = int(
-                        self.move_interval
-                        - elapsed
-                    )
 
                     self.status = (
                         f"Inativo ({int(idle)}s)"
@@ -483,18 +698,11 @@ class MouseKeeper:
             if self.icon:
 
                 try:
-
                     self.icon.title = (
                         f"MouseKeeper - "
                         f"{self.status}"
                     )
-
-                    self.icon.menu = (
-                        self.create_menu()
-                    )
-
                     self.update_icon()
-
                     self.icon.update_menu()
 
                 except:
@@ -534,6 +742,21 @@ class MouseKeeper:
 
 if __name__ == "__main__":
 
-    keeper = MouseKeeper()
+    if "--reset-password" in sys.argv:
 
+        try:
+            delete_config_value("password")
+            message_box(
+                "Senha removida do registro do Windows.\n"
+                "A proxima vez que congelar, uma nova senha sera pedida."
+            )
+        except OSError as e:
+            message_box(
+                f"Erro ao acessar o registro:\n{e}",
+                flags=0x10
+            )
+
+        sys.exit(0)
+
+    keeper = MouseKeeper()
     keeper.run()
