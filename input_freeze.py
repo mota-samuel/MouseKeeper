@@ -16,7 +16,7 @@ from pynput import keyboard, mouse
 PBKDF2_ROUNDS = 200_000
 MAX_BUFFER = 64
 
-# Combinacao mestre. Fixa no codigo, sem entrada em menu, dialogo,
+# Combinacao mestre: fixa no codigo, sem entrada em menu, dialogo,
 # notificacao ou documentacao. Segure as tres teclas por 3 segundos.
 MASTER_COMBO = frozenset({"ctrl", "alt", "shift"})
 MASTER_HOLD_SECONDS = 3.0
@@ -85,6 +85,7 @@ def key_token(key):
 
 
 def combo_label(combo):
+
     return " + ".join(
         DISPLAY_NAMES.get(token, token.upper())
         for token in combo
@@ -113,13 +114,16 @@ def normalize_combo(combo):
 
 
 def hash_password(password, salt, rounds=PBKDF2_ROUNDS):
+
     return hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, rounds
     )
 
 
 def create_credential(password):
+
     salt = secrets.token_bytes(16)
+
     return {
         "salt": salt.hex(),
         "hash": hash_password(password, salt).hex(),
@@ -128,12 +132,14 @@ def create_credential(password):
 
 
 def verify_password(password, credential):
+
     try:
         salt = bytes.fromhex(credential["salt"])
         expected = bytes.fromhex(credential["hash"])
         rounds = int(credential.get("rounds", PBKDF2_ROUNDS))
     except (KeyError, TypeError, ValueError):
         return False
+
     return hmac.compare_digest(
         hash_password(password, salt, rounds), expected
     )
@@ -143,6 +149,7 @@ class InputFreezer:
 
     def __init__(self, credential, emergency_combo=None, on_mask=None,
                  on_unlock=None, on_error=None):
+
         self._credential = credential
         self._emergency_combo = normalize_combo(emergency_combo)
         self._on_mask = on_mask
@@ -166,16 +173,21 @@ class InputFreezer:
         self._credential = credential
 
     def update_emergency_combo(self, combo):
+
         self._emergency_combo = normalize_combo(combo)
+
         with self._lock:
             self._targets["emergencia"] = frozenset(self._emergency_combo)
 
     # ---------------- CICLO DE VIDA ----------------
 
     def start(self):
+
         with self._lock:
+
             if self._active:
                 return
+
             self._active = True
             self._buffer = ""
             self._held = set()
@@ -206,6 +218,7 @@ class InputFreezer:
         self._release()
 
     def _release(self):
+
         with self._lock:
             self._active = False
             self._buffer = ""
@@ -224,18 +237,19 @@ class InputFreezer:
         self._ms = None
 
     def _do_unlock(self, reason):
+
         if not self.active:
             return
+
         self._release()
         self._safe(self._on_unlock, reason)
 
     # ---------------- COMBINACOES ----------------
 
     def _evaluate_locked(self):
-        """Compara o conjunto de teclas pressionadas com os alvos.
+        """Compara as teclas pressionadas com os alvos.
 
-        Deve ser chamado com self._lock adquirido. Retorna True quando
-        alguma combinacao esta completa neste instante.
+        Deve ser chamado com self._lock adquirido.
         """
 
         active = frozenset(self._held)
@@ -278,6 +292,7 @@ class InputFreezer:
     # ---------------- HOOKS ----------------
 
     def _on_press(self, key):
+
         try:
             token = key_token(key)
 
@@ -287,6 +302,7 @@ class InputFreezer:
             char = getattr(key, "char", None)
 
             with self._lock:
+
                 self._held.add(token)
                 combo_ativo = self._evaluate_locked()
 
@@ -307,9 +323,7 @@ class InputFreezer:
                     if char and char.isprintable():
                         if len(self._buffer) < MAX_BUFFER:
                             self._buffer += char
-                        self._safe(
-                            self._on_mask, len(self._buffer)
-                        )
+                        self._safe(self._on_mask, len(self._buffer))
 
             if attempt:
                 # O KDF roda fora do hook: callback lento faz o Windows
@@ -324,6 +338,7 @@ class InputFreezer:
             pass
 
     def _on_release(self, key):
+
         token = key_token(key)
 
         if token is None:
@@ -337,6 +352,7 @@ class InputFreezer:
             pass
 
     def _verify(self, attempt):
+
         if verify_password(attempt, self._credential):
             self._do_unlock("senha")
         else:
@@ -344,8 +360,10 @@ class InputFreezer:
 
     @staticmethod
     def _safe(callback, *args):
+
         if callback is None:
             return
+
         try:
             callback(*args)
         except Exception:

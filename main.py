@@ -5,13 +5,16 @@ import threading
 import time
 import winreg
 
-from settings_store import load_config, save_config, delete_config_value
-
 import pyautogui
 import pystray
 from PIL import Image, ImageDraw
 from pystray import MenuItem as item
 
+from cad_lock import (
+    apply_security_policies,
+    recover_pending_lock,
+    release_security_policies,
+)
 from freeze_ui import FreezeUI
 from input_freeze import (
     InputFreezer,
@@ -19,6 +22,11 @@ from input_freeze import (
     create_credential,
     normalize_combo,
     verify_password,
+)
+from settings_store import (
+    delete_config_value,
+    load_config,
+    save_config,
 )
 
 
@@ -49,6 +57,7 @@ def get_idle_seconds():
 
     return millis / 1000.0
 
+
 # ============================================================
 # INTERFACE DO SISTEMA
 # ============================================================
@@ -59,6 +68,8 @@ def message_box(text, title="MouseKeeper", flags=0x40):
         ctypes.windll.user32.MessageBoxW(0, text, title, flags)
     except Exception:
         print(text)
+
+
 # ============================================================
 # MOUSEKEEPER
 # ============================================================
@@ -73,6 +84,9 @@ class MouseKeeper:
         self.status = "Inicializando"
 
         self.config = load_config()
+
+        # Desfaz politicas de uma execucao interrompida a forca
+        recover_pending_lock()
 
         self.idle_time = int(self.config.get("idle_time", 60))
         self.move_interval = int(self.config.get("move_interval", 30))
@@ -108,7 +122,7 @@ class MouseKeeper:
 
     def _current_credential(self):
 
-        # Relido do disco para respeitar --reset-password externo
+        # Relido do armazenamento para respeitar --reset-password externo
         data = load_config()
 
         if "password" in data:
@@ -310,8 +324,8 @@ class MouseKeeper:
 
             item(
                 lambda i: (
-                        ("✓ " if self.startup_enabled() else "")
-                        + "Iniciar com Windows"
+                    ("✓ " if self.startup_enabled() else "")
+                    + "Iniciar com Windows"
                 ),
                 lambda icon, it: self.toggle_startup()
             ),
@@ -426,6 +440,11 @@ class MouseKeeper:
             self.freezer = None
             self.frozen = False
 
+        try:
+            release_security_policies()
+        except OSError:
+            pass
+
         self.running = False
 
         icon.stop()
@@ -433,7 +452,7 @@ class MouseKeeper:
     def about(self, icon, menu_item):
 
         self.notify(
-            "MouseKeeper v1.3\n\n"
+            "MouseKeeper v1.5\n\n"
             "Desenvolvido por:\n"
             "Samuel Henrique Pereira Mota\n\n"
             "© 2026",
@@ -513,18 +532,34 @@ class MouseKeeper:
             self.status = f"Erro ao congelar: {e}"
             self.ui.hide_overlay()
             self.notify(f"Não foi possível congelar: {e}")
+            return
+
+        # Somente depois que o bloqueio de entrada funcionou
+        try:
+            apply_security_policies()
+        except OSError as e:
+            self.notify(
+                "Congelado, mas a tela de seguranca nao foi "
+                f"restringida: {e}"
+            )
 
     def _on_unlock(self, reason):
 
         self.frozen = False
         self.freezer = None
 
+        try:
+            release_security_policies()
+        except OSError:
+            pass
+
         if self.ui is not None:
             self.ui.hide_overlay()
 
         if reason == "master":
-            # Combinacao mestre: libera e volta ao estado de primeiro
-            # acesso, exigindo uma nova senha no proximo congelamento.
+
+            # Combinacao mestre: libera e volta ao primeiro acesso,
+            # exigindo uma nova senha no proximo congelamento.
             self.config.pop("password", None)
             self._persist()
             self.status = "Monitorando"
@@ -542,7 +577,7 @@ class MouseKeeper:
         else:
 
             self.status = "Monitorando"
-            self.notify("Interacao liberada e senha resetada.")
+            self.notify("Interacao liberada.")
 
     def configure_emergency(self, icon=None, menu_item=None):
 
@@ -564,7 +599,7 @@ class MouseKeeper:
         self._persist(emergency_combo=self.emergency_combo)
 
         self.notify(
-            f"Tecla de emergência: "
+            "Tecla de emergência: "
             f"{combo_label(self.emergency_combo)}"
         )
 

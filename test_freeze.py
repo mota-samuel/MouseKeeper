@@ -24,7 +24,10 @@ def main():
 
     print("Mouse e teclado serao bloqueados agora.")
     print(f"Senha correta: {SENHA}")
-    print(f"Combo de emergencia do teste: {combo_label(COMBO_EMERGENCIA)} (5s)")
+    print(
+        "Combo de emergencia do teste: "
+        f"{combo_label(COMBO_EMERGENCIA)} (5s)"
+    )
     print(
         "Combo mestre do modulo: "
         f"{combo_label(sorted(MASTER_COMBO))} (3s)"

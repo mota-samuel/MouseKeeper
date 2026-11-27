@@ -1,6 +1,6 @@
 """Persistencia de configuracao do MouseKeeper no registro do Windows.
 
-Substitui o antigo config.json: nada e gravado no diretorio do executavel.
+Nenhum arquivo e gravado no diretorio do executavel.
 """
 
 import json
@@ -57,7 +57,7 @@ def _write_registry(data):
 
 def legacy_config_path():
 
-    # Usado apenas para importar o config.json antigo, uma unica vez
+    # Usado apenas para importar um config.json antigo, uma unica vez
     if getattr(sys, "frozen", False):
         base = os.path.dirname(sys.executable)
     else:
@@ -98,9 +98,7 @@ def load_config():
         data = _migrate_legacy_file() or {}
 
     config = dict(DEFAULT_CONFIG)
-    config.update(
-        {k: v for k, v in data.items() if v is not None}
-    )
+    config.update({k: v for k, v in data.items() if v is not None})
 
     return config
 
@@ -111,8 +109,6 @@ def save_config(data):
 
 
 def delete_config_value(name):
-
-    """Remove uma chave da configuracao (ex: password)."""
 
     data = _read_registry()
 

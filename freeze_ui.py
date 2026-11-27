@@ -20,6 +20,7 @@ from input_freeze import (
 class FreezeUI:
 
     def __init__(self):
+
         self._q = queue.Queue()
         self._ready = threading.Event()
         self._root = None
@@ -38,6 +39,7 @@ class FreezeUI:
     # ---------------- THREAD TK ----------------
 
     def _loop(self):
+
         try:
             root = tk.Tk()
         except Exception:
@@ -51,10 +53,12 @@ class FreezeUI:
         root.mainloop()
 
     def _drain(self):
+
         if self._draining or self._root is None:
             return
 
         self._draining = True
+
         try:
             while True:
                 try:
@@ -63,8 +67,8 @@ class FreezeUI:
                     break
                 try:
                     job()
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[MouseKeeper] job falhou: {e}")
         finally:
             self._draining = False
             try:
@@ -73,11 +77,14 @@ class FreezeUI:
                 pass
 
     def _submit(self, fn):
+
         if self._root is None:
             return
+
         self._q.put(lambda: fn(self._root))
 
     def _call_and_wait(self, fn, timeout=600):
+
         if self._root is None:
             return None
 
@@ -92,11 +99,13 @@ class FreezeUI:
 
         self._q.put(lambda: job(self._root))
         done.wait(timeout)
+
         return box.get("value")
 
     # ---------------- DIALOGO DE SENHA ----------------
 
     def ask_password(self, title, prompt, confirm=False):
+
         return self._call_and_wait(
             lambda root: self._password_dialog(
                 root, title, prompt, confirm
@@ -104,6 +113,7 @@ class FreezeUI:
         )
 
     def _password_dialog(self, root, title, prompt, confirm):
+
         dialog = tk.Toplevel(root)
         dialog.title(title)
         dialog.attributes("-topmost", True)
@@ -121,19 +131,23 @@ class FreezeUI:
             second = tk.Entry(dialog, show="\u2022", width=32)
             second.pack(padx=16, pady=4)
 
-        error = tk.Label(dialog, text="", fg="red", padx=16)
+        error = tk.Label(dialog, text="", fg="#B00020", padx=16)
         error.pack(anchor="w")
 
         result = {}
 
         def ok(event=None):
+
             value = first.get()
+
             if len(value) < 4:
                 error.config(text="Minimo de 4 caracteres.")
                 return
+
             if second is not None and value != second.get():
                 error.config(text="As senhas nao coincidem.")
                 return
+
             result["value"] = value
             dialog.destroy()
 
@@ -159,6 +173,7 @@ class FreezeUI:
     # ---------------- CAPTURA DE COMBINACAO ----------------
 
     def capture_combo(self, current, title="Tecla de emergencia"):
+
         return self._call_and_wait(
             lambda root: self._combo_dialog(root, current, title)
         )
@@ -220,6 +235,7 @@ class FreezeUI:
             )
 
         def poll():
+
             try:
                 if not dialog.winfo_exists():
                     return
@@ -236,10 +252,9 @@ class FreezeUI:
 
                 if token in tokens:
                     continue
+
                 if len(tokens) >= MAX_COMBO_KEYS:
-                    aviso.config(
-                        text="Maximo de 2 teclas. Use Limpar."
-                    )
+                    aviso.config(text="Maximo de 2 teclas. Use Limpar.")
                     continue
 
                 tokens.append(token)
@@ -257,11 +272,15 @@ class FreezeUI:
             aviso.config(text="")
 
         def salvar():
+
             if not tokens:
                 aviso.config(text="Pressione ao menos uma tecla.")
                 return
+
             result["value"] = list(tokens)
             dialog.destroy()
+
+        # Sem bind de <Escape>: Esc e uma tecla valida de emergencia.
 
         tk.Button(
             botoes, text="Limpar", width=9, command=limpar
@@ -274,8 +293,6 @@ class FreezeUI:
         tk.Button(
             botoes, text="Salvar", width=9, command=salvar
         ).pack(side="right")
-
-        # Sem bind de <Escape>: Esc e uma tecla valida de emergencia.
 
         try:
             dialog.update_idletasks()
@@ -295,7 +312,6 @@ class FreezeUI:
             dialog.wait_visibility()
             dialog.grab_set()
         except Exception as e:
-            # Segue sem grab em vez de falhar silenciosamente
             print(f"[MouseKeeper] grab do dialogo falhou: {e}")
 
         dialog.after(80, poll)
@@ -309,12 +325,15 @@ class FreezeUI:
                 pass
 
         return result.get("value")
+
     # ---------------- OVERLAY ----------------
 
     def show_overlay(self, hint=""):
+
         self._submit(lambda root: self._build_overlay(root, hint))
 
     def _build_overlay(self, root, hint):
+
         if self._overlay is not None:
             return
 
@@ -354,11 +373,14 @@ class FreezeUI:
         self._overlay = win
 
     def set_progress(self, count, message=""):
+
         self._submit(lambda root: self._apply_progress(count, message))
 
     def _apply_progress(self, count, message):
+
         if self._overlay is None:
             return
+
         try:
             self._dots.config(text="\u25CF" * count)
             if self._msg is not None:
@@ -372,11 +394,13 @@ class FreezeUI:
         self._submit(self._destroy_overlay)
 
     def _destroy_overlay(self, root):
+
         if self._overlay is not None:
             try:
                 self._overlay.destroy()
             except Exception:
                 pass
+
         self._overlay = None
         self._dots = None
         self._msg = None
